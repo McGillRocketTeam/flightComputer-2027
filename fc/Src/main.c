@@ -33,7 +33,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#ifdef PIO_UNIT_TESTING
+#define main firmware_main_unused   /* test runner provides its own main */
+#endif
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
