@@ -7,9 +7,12 @@ extern "C" {
 
 #include <stdint.h>
 
-#ifdef LOCAL_LIS2MDL
+// Unconditional. This used to sit behind #ifdef LOCAL_LIS2MDL, which made the
+// contents of this header depend on who included it first: the include guard
+// below latches on the first pass, so a translation unit that reached us
+// through MRT_setup.h (no LOCAL_LIS2MDL defined) silently lost
+// LIS2MDL_I2C_ADD / LIS2MDL_ID / stmdev_ctx_t and could never get them back.
 #include "sensors/LIS2MDL/lis2mdl_reg.h"
-#endif
 
 typedef struct LIS2MDL_t {
 	// init/config
@@ -27,7 +30,9 @@ typedef struct LIS2MDL_t {
 	void (*delay)(int ms);
 
 	//Private (not really but not useful externally).
-	void *ctx_handle;
+	// Embedded by value: was a malloc'd void* whose allocation was never
+	// checked and whose free() lived in the C++ destructor.
+	stmdev_ctx_t ctx;
 } LIS2MDL_t;
 
 

@@ -1,8 +1,6 @@
 #pragma once
 #include "util/helpers.h"
 #include "cmsis_os.h"
-#include "sensors/LIS2MDLapi.h"
-
 
 // ANSI COLORS
 #define ANSI_COLOR_RESET   "\x1b[0m"
@@ -46,7 +44,9 @@ void setup_IMU();
 #endif
 
 #ifdef __cplusplus
-#include "sensors/IMU.h"
+#include "sensors/Sensor.h"
+#include "sensors/LIS2MDLapi.h"
+
 extern LIS2MDL_API imu;
 #endif
 
