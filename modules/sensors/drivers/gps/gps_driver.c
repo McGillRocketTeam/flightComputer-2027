@@ -58,6 +58,7 @@ gps_status_t gps_driver_init(gps_driver_t *self) {
     // Disable NMEA messages
     gps_status_t err = gps_driver_disable_nmea_msgs(self, true);
     if (err != GPS_DRIVER_OK) {
+        self->initialized = false;
         self->status = err;
         return err;
     }
