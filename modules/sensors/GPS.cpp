@@ -8,7 +8,7 @@
 GPS::GPS() {
     memset(&_gps, 0, sizeof(gps_driver_t));
     _gps.status = GPS_DRIVER_NOT_INITIALIZED;
-    _gps.initialized = false;
+    _gps.is_initialized = false;
 }
 
 void GPS::init() { gps_driver_init(&_gps); }
@@ -48,11 +48,14 @@ Sensor::ErrorCode GPS::parseDMABuf() {
     return translateStatus(gps_driver_parse_dma_buf(&_gps));
 }
 
+void GPS::uartErrorReset() { gps_driver_uart_error_reset(&_gps); }
+
 Sensor::ErrorCode GPS::status() { return translateStatus(_gps.status); }
 
-bool GPS::isInitialized() { return _gps.initialized; }
-bool GPS::isNavConfigured() const { return _gps.nav_configured; }
-bool GPS::isNMEADisabled() const { return _gps.nmea_disabled; }
+bool GPS::isInitialized() { return _gps.is_initialized; }
+bool GPS::isNavConfigured() const { return _gps.is_nav_configured; }
+bool GPS::isNMEADisabled() const { return _gps.is_nmea_disabled; }
+bool GPS::isConnected() const { return _gps.is_connected; }
 bool GPS::hasFix() const { return _gps.has_fix; }
 
 GPSPosition GPS::getPosition() const {

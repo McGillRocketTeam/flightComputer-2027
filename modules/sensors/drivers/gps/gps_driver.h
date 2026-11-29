@@ -6,29 +6,7 @@
 
 #include "stm32f4xx_hal.h"
 #include "usart.h"
-#include "ubx_messages.h"
 
-#define REPLY_CLASS_ID(class, id) class << 8 | id
-
-enum UBX_MSG_REPLY_TYPE {
-    NAV_PVT = REPLY_CLASS_ID(MSG_CLASS_UBX_NAV, MSG_ID_UBX_NAV_PVT),
-    CFG_PRT = REPLY_CLASS_ID(MSG_CLASS_UBX_CFG, MSG_ID_UBX_CFG_PRT),
-    CFG_NAV = REPLY_CLASS_ID(MSG_CLASS_UBX_CFG, MSG_ID_UBX_CFG_NAV5),
-    CFG_MSG = REPLY_CLASS_ID(MSG_CLASS_UBX_CFG, MSG_ID_UBX_CFG_MSG),
-    ACK = REPLY_CLASS_ID(MSG_CLASS_UBX_ACK, MSG_ID_UBX_ACK_ACK),
-    NACK = REPLY_CLASS_ID(MSG_CLASS_UBX_ACK, MSG_ID_UBX_ACK_NAK)
-};
-
-typedef enum gps_fix_type {
-    GPS_FIX_NONE = 0,
-    GPS_FIX_DEAD_RECKONING = 1,
-    GPS_FIX_2D = 2,
-    GPS_FIX_3D = 3,
-    GPS_FIX_GNSS_DR = 4,
-    GPS_FIX_TIME_ONLY = 5
-} gps_fix_type_t;
-
-#define GPS_NUM_ATTEMPTS 3 // Number of GPS configuration retries
 #define GPS_DMA_BUF_SIZE 128
 
 typedef enum gps_status {
@@ -42,6 +20,15 @@ typedef enum gps_status {
     GPS_DRIVER_INVALID_PACKET,
     GPS_DRIVER_NACK,
 } gps_status_t;
+
+typedef enum gps_fix_type {
+    GPS_FIX_NONE = 0,
+    GPS_FIX_DEAD_RECKONING = 1,
+    GPS_FIX_2D = 2,
+    GPS_FIX_3D = 3,
+    GPS_FIX_GNSS_DR = 4,
+    GPS_FIX_TIME_ONLY = 5
+} gps_fix_type_t;
 
 typedef struct gps_driver {
     // Sampled position
@@ -64,12 +51,15 @@ typedef struct gps_driver {
 
     // time since GPS was last updated (in ms)
     uint32_t last_update;
+    uint32_t request_start_tick;
 
     uint8_t dma_buf[GPS_DMA_BUF_SIZE];
 
-    bool nmea_disabled;
-    bool nav_configured;
-    bool initialized;
+    bool is_nmea_disabled;
+    bool is_nav_configured;
+    bool is_initialized;
+    bool is_connected;
+    bool is_poll_pending;
 
     gps_status_t status;
 
@@ -98,7 +88,7 @@ gps_status_t gps_driver_reset(gps_driver_t *self);
 gps_status_t gps_driver_disable_nmea_msgs(gps_driver_t *self, bool force);
 gps_status_t gps_driver_configure_dynamic_model(gps_driver_t *self, bool force);
 gps_status_t gps_driver_parse_dma_buf(gps_driver_t *self);
-gps_status_t _gps_driver_parse_pvt(gps_driver_t *self, const char *payload);
+gps_status_t gps_driver_uart_error_reset(gps_driver_t *self);
 
 #ifdef __cplusplus
 }

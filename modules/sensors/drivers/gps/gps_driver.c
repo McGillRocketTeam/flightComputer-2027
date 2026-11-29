@@ -3,21 +3,37 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "sensors/drivers/gps/gps_driver.h"
 #include "main.h"
-#include "sensors/drivers/gps/ubx_messages.h"
-#include "sensors/drivers/gps/u_ubx_protocol.h"
 #include "usart.h"
 #include "util/helpers.h"
+#include "sensors/drivers/gps/gps_driver.h"
+#include "sensors/drivers/gps/ubx_messages.h"
+#include "sensors/drivers/gps/u_ubx_protocol.h"
 
+static gps_status_t gps_driver_parse_pvt(gps_driver_t *self,
+                                         const char *payload);
 static int gps_uart_read(void *uart_bus, uint8_t *buf, uint16_t len);
 static int gps_uart_write(void *uart_bus, const uint8_t *buf, uint16_t len,
                           uint32_t timeout);
+static gps_status_t gps_driver_error_reset(gps_driver_t *self,
+                                           gps_status_t status);
+
+#define REPLY_CLASS_ID(class, id) (((class) << 8) | (id))
+enum UBX_MSG_REPLY_TYPE {
+    NAV_PVT = REPLY_CLASS_ID(MSG_CLASS_UBX_NAV, MSG_ID_UBX_NAV_PVT),
+    CFG_PRT = REPLY_CLASS_ID(MSG_CLASS_UBX_CFG, MSG_ID_UBX_CFG_PRT),
+    CFG_NAV = REPLY_CLASS_ID(MSG_CLASS_UBX_CFG, MSG_ID_UBX_CFG_NAV5),
+    CFG_MSG = REPLY_CLASS_ID(MSG_CLASS_UBX_CFG, MSG_ID_UBX_CFG_MSG),
+    ACK = REPLY_CLASS_ID(MSG_CLASS_UBX_ACK, MSG_ID_UBX_ACK_ACK),
+    NACK = REPLY_CLASS_ID(MSG_CLASS_UBX_ACK, MSG_ID_UBX_ACK_NAK)
+};
+
+#define GPS_NUM_ATTEMPTS 3 // Number of GPS configuration retries
 
 // Initializes the GPS driver.
 gps_status_t gps_driver_init(gps_driver_t *self) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    self->initialized = false;
+    self->is_initialized = false;
     self->status = GPS_DRIVER_NOT_INITIALIZED;
 
     // Assign hardware abstration callbcks
@@ -38,9 +54,12 @@ gps_status_t gps_driver_init(gps_driver_t *self) {
     self->hours = 0;
     self->minutes = 0;
     self->seconds = 0;
-    self->last_update = UINT32_MAX;
-    self->nmea_disabled = false;
-    self->nav_configured = false;
+    self->last_update = 0;
+    self->request_start_tick = 0;
+    self->is_nmea_disabled = false;
+    self->is_nav_configured = false;
+    self->is_connected = false;
+    self->is_poll_pending = false;
     self->has_fix = false;
     self->fix_type = GPS_FIX_NONE;
     self->num_satellites = 0;
@@ -52,13 +71,13 @@ gps_status_t gps_driver_init(gps_driver_t *self) {
     self->baud_rate = ((UART_HandleTypeDef *)self->uart_bus)->Init.BaudRate;
 
     // Mark as initialized
-    self->initialized = true;
+    self->is_initialized = true;
     self->status = GPS_DRIVER_OK;
 
     // Disable NMEA messages
     gps_status_t err = gps_driver_disable_nmea_msgs(self, true);
     if (err != GPS_DRIVER_OK) {
-        self->initialized = false;
+        self->is_initialized = false;
         self->status = err;
         return err;
     }
@@ -67,12 +86,13 @@ gps_status_t gps_driver_init(gps_driver_t *self) {
     // Configure Airborne 4G dynamic platform model
     err = gps_driver_configure_dynamic_model(self, true);
     if (err != GPS_DRIVER_OK) {
-        self->initialized = false;
+        self->is_initialized = false;
         self->status = err;
         return err;
     }
     self->delay(50);
 
+    self->is_connected = true;
     self->printf("[GPS] Initialized GPS Driver.\r\n");
     return GPS_DRIVER_OK;
 }
@@ -80,8 +100,8 @@ gps_status_t gps_driver_init(gps_driver_t *self) {
 // Start background GPS DMA read
 gps_status_t gps_driver_request_dma(gps_driver_t *self, uint16_t len) {
     if (self == NULL || len == 0) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
@@ -104,11 +124,26 @@ gps_status_t gps_driver_request_dma(gps_driver_t *self, uint16_t len) {
 // Polls GPS driver and stores data in DMA buffer
 gps_status_t gps_driver_poll(gps_driver_t *self) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
+
+    uint32_t now = self->get_tick();
+    if (self->is_poll_pending) {
+        if ((now - self->request_start_tick) > 200) {
+            gps_driver_error_reset(self, GPS_DRIVER_TIMEOUT);
+            self->printf("[GPS] Timeout: No response from GPS.\r\n");
+            return GPS_DRIVER_TIMEOUT;
+        }
+        return GPS_DRIVER_OK; // Still waiting within 200ms window
+    }
+
+    // Polling rate limit
+    // if (!self->is_poll_pending && (now - self->last_update) < 1000) {
+    //     return GPS_DRIVER_OK;
+    // }
 
     // UBX-NAV-PVT Navigation position velocity time message (request frame)
     char encoded[U_UBX_PROTOCOL_OVERHEAD_LENGTH_BYTES] = {0};
@@ -124,11 +159,12 @@ gps_status_t gps_driver_poll(gps_driver_t *self) {
 
     if (self->uart_write(self->uart_bus, (const uint8_t *)encoded,
                          bytes_encoded, 20) != HAL_OK) {
-        self->status = GPS_DRIVER_UART_ERROR;
+        gps_driver_error_reset(self, GPS_DRIVER_UART_ERROR);
         return GPS_DRIVER_UART_ERROR;
     }
 
-    self->delay(50); // leave time for callback to parse DMA buffer
+    self->request_start_tick = now;
+    self->is_poll_pending = true;
     self->status = GPS_DRIVER_OK;
     return GPS_DRIVER_OK;
 }
@@ -136,8 +172,8 @@ gps_status_t gps_driver_poll(gps_driver_t *self) {
 // Hot restart the GPS
 gps_status_t gps_driver_reset(gps_driver_t *self) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
@@ -164,13 +200,12 @@ gps_status_t gps_driver_reset(gps_driver_t *self) {
 
     self->delay(1000);
 
-    self->nav_configured = false;
-    self->nmea_disabled = false;
+    self->is_nav_configured = false;
+    self->is_nmea_disabled = false;
     self->has_fix = false;
     self->fix_type = 0;
 
-    self->printf(
-        "[GPS] Factory reset complete. Receiver restored to default.\r\n");
+    self->printf("[GPS] Hot restart complete.\r\n");
     self->status = GPS_DRIVER_OK;
     return GPS_DRIVER_OK;
 }
@@ -178,12 +213,12 @@ gps_status_t gps_driver_reset(gps_driver_t *self) {
 // Configures the GPS to have NMEA messages disabled.
 gps_status_t gps_driver_disable_nmea_msgs(gps_driver_t *self, bool force) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
-    if (self->nmea_disabled && !force) {
+    if (self->is_nmea_disabled && !force) {
         self->printf("[GPS] NMEA messages already disabled.\r\n");
         self->status = GPS_DRIVER_OK;
         return GPS_DRIVER_OK;
@@ -225,7 +260,7 @@ gps_status_t gps_driver_disable_nmea_msgs(gps_driver_t *self, bool force) {
         return GPS_DRIVER_INVALID_ARG;
     }
 
-    self->nmea_disabled = false;
+    self->is_nmea_disabled = false;
     for (uint8_t i = 0; i < GPS_NUM_ATTEMPTS; ++i) {
         self->printf(
             "[GPS] Attempting to disable NMEA messages (attempt %d/%d).\r\n",
@@ -245,7 +280,7 @@ gps_status_t gps_driver_disable_nmea_msgs(gps_driver_t *self, bool force) {
         }
         self->delay(50);
 
-        if (self->nmea_disabled) {
+        if (self->is_nmea_disabled) {
             self->printf("[GPS] NMEA messages successfully disabled.\r\n");
             self->status = GPS_DRIVER_OK;
             return GPS_DRIVER_OK;
@@ -254,8 +289,8 @@ gps_status_t gps_driver_disable_nmea_msgs(gps_driver_t *self, bool force) {
         self->delay(20);
     }
 
+    gps_driver_error_reset(self, GPS_DRIVER_TIMEOUT);
     self->printf("[GPS] Failed to disable NMEA messages (timeout).\r\n");
-    self->status = GPS_DRIVER_TIMEOUT;
     return GPS_DRIVER_TIMEOUT;
 }
 
@@ -263,12 +298,12 @@ gps_status_t gps_driver_disable_nmea_msgs(gps_driver_t *self, bool force) {
 gps_status_t gps_driver_configure_dynamic_model(gps_driver_t *self,
                                                 bool force) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
-    if (self->nav_configured && !force) {
+    if (self->is_nav_configured && !force) {
         self->printf("[GPS] Dynamic model already configured.\r\n");
         self->status = GPS_DRIVER_OK;
         return GPS_DRIVER_OK;
@@ -304,7 +339,7 @@ gps_status_t gps_driver_configure_dynamic_model(gps_driver_t *self,
         return GPS_DRIVER_INVALID_ARG;
     }
 
-    self->nav_configured = false;
+    self->is_nav_configured = false;
     for (uint8_t i = 0; i < GPS_NUM_ATTEMPTS; ++i) {
         self->printf(
             "[GPS] Attempting to configure dynamic model (attempt %d/%d).\r\n",
@@ -324,7 +359,7 @@ gps_status_t gps_driver_configure_dynamic_model(gps_driver_t *self,
         }
         self->delay(50); // leave time for callback to parse DMA buffer
 
-        if (self->nav_configured) {
+        if (self->is_nav_configured) {
             self->printf("[GPS] Successfully configured dynamic model.\r\n");
             self->status = GPS_DRIVER_OK;
             return GPS_DRIVER_OK;
@@ -333,8 +368,8 @@ gps_status_t gps_driver_configure_dynamic_model(gps_driver_t *self,
         self->delay(20);
     }
 
+    gps_driver_error_reset(self, GPS_DRIVER_TIMEOUT);
     self->printf("[GPS] Failed to configure dynamic model (timeout).\r\n");
-    self->status = GPS_DRIVER_TIMEOUT;
     return GPS_DRIVER_TIMEOUT;
 }
 
@@ -342,8 +377,8 @@ gps_status_t gps_driver_configure_dynamic_model(gps_driver_t *self,
 // struct.
 gps_status_t gps_driver_parse_dma_buf(gps_driver_t *self) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
@@ -357,10 +392,12 @@ gps_status_t gps_driver_parse_dma_buf(gps_driver_t *self) {
     int32_t len = uUbxProtocolDecode(
         (const char *)self->dma_buf, GPS_DMA_BUF_SIZE, &message_class,
         &message_id, payload, sizeof(payload), &buf_out);
+    self->is_poll_pending = false;
     if (len < 0) {
         self->status = GPS_DRIVER_INVALID_PACKET;
         return GPS_DRIVER_INVALID_PACKET;
     }
+    self->is_connected = true;
 
     // Debug dump
     // gps_driver_dump(self);
@@ -374,10 +411,10 @@ gps_status_t gps_driver_parse_dma_buf(gps_driver_t *self) {
     uint16_t class_id = (uint16_t)((message_class << 8) | message_id);
     switch (class_id) {
     case NAV_PVT:
-        return _gps_driver_parse_pvt(self, payload);
+        return gps_driver_parse_pvt(self, payload);
 
     case CFG_NAV:
-        self->nav_configured =
+        self->is_nav_configured =
             ((uint8_t)payload[2] == DYNAMIC_PLATFORM_MODEL_AIRBORNE_4G &&
              (uint8_t)payload[3] == FIXMODE_AUTO_2D_3D);
         break;
@@ -402,10 +439,10 @@ gps_status_t gps_driver_parse_dma_buf(gps_driver_t *self) {
 
         src = (uint16_t)((ack_cls << 8) | ack_id);
         if (src == CFG_NAV) {
-            self->nav_configured = true;
+            self->is_nav_configured = true;
             self->printf("[GPS] CFG_NAV configured (ACK).\r\n");
         } else if (src == CFG_PRT) {
-            self->nmea_disabled = true;
+            self->is_nmea_disabled = true;
             self->printf("[GPS] CFG_PRT configured (ACK).\r\n");
         }
         break;
@@ -425,10 +462,11 @@ gps_status_t gps_driver_parse_dma_buf(gps_driver_t *self) {
 }
 
 // Parses PVT from GPS DMA buffer
-gps_status_t _gps_driver_parse_pvt(gps_driver_t *self, const char *payload) {
+static gps_status_t gps_driver_parse_pvt(gps_driver_t *self,
+                                         const char *payload) {
     if (self == NULL || payload == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
@@ -453,14 +491,14 @@ gps_status_t _gps_driver_parse_pvt(gps_driver_t *self, const char *payload) {
         int32_t longitude7 = uUbxProtocolUint32Decode((const char *)(buf + 24));
         int32_t latitude7 = uUbxProtocolUint32Decode((const char *)(buf + 28));
         int32_t altitude3 = uUbxProtocolUint32Decode((const char *)(buf + 36));
-        uint32_t h_acc_mm  = uUbxProtocolUint32Decode((const char *)(buf + 40));
-        uint32_t v_acc_mm  = uUbxProtocolUint32Decode((const char *)(buf + 44));
+        uint32_t h_acc_mm = uUbxProtocolUint32Decode((const char *)(buf + 40));
+        uint32_t v_acc_mm = uUbxProtocolUint32Decode((const char *)(buf + 44));
 
         self->longitude = (float)longitude7 / 1e7f;
         self->latitude = (float)latitude7 / 1e7f;
         self->altitude = (float)altitude3 / 1e3f;
-        self->h_acc_m   = (float)h_acc_mm / 1e3f;
-        self->v_acc_m   = (float)v_acc_mm / 1e3f;
+        self->h_acc_m = (float)h_acc_mm / 1e3f;
+        self->v_acc_m = (float)v_acc_mm / 1e3f;
 
         self->hours = buf[8];
         self->minutes = buf[9];
@@ -468,10 +506,11 @@ gps_status_t _gps_driver_parse_pvt(gps_driver_t *self, const char *payload) {
 
         self->last_update = self->get_tick();
 
-        self->printf("[GPS] Polled location -> lat: %f | long: %f | alt: %f @ "
-                     "%d:%d:%d\r\n",
-                     self->latitude, self->longitude, self->altitude,
-                     self->hours, self->minutes, self->seconds);
+        self->printf("[GPS] Polled location received.");
+        // self->printf("[GPS] Polled location -> lat: %f | long: %f | alt: %f @ "
+        //              "%d:%d:%d\r\n",
+        //              self->latitude, self->longitude, self->altitude,
+        //              self->hours, self->minutes, self->seconds);
     } else {
         self->has_fix = false;
         self->printf("[GPS] NAV_PVT no valid fix (gnssFixOK flag not enabled). "
@@ -485,8 +524,8 @@ gps_status_t _gps_driver_parse_pvt(gps_driver_t *self, const char *payload) {
 // Prints a hex dump of the entire GPS DMA buffer.
 gps_status_t gps_driver_dump(gps_driver_t *self) {
     if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
-    if (!self->initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
-        self->initialized = false;
+    if (!self->is_initialized || self->status == GPS_DRIVER_NOT_INITIALIZED) {
+        self->is_initialized = false;
         self->status = GPS_DRIVER_NOT_INITIALIZED;
         return GPS_DRIVER_NOT_INITIALIZED;
     }
@@ -529,12 +568,26 @@ gps_status_t gps_driver_dump(gps_driver_t *self) {
     return GPS_DRIVER_OK;
 }
 
+gps_status_t gps_driver_uart_error_reset(gps_driver_t *self) {
+    return gps_driver_error_reset(self, GPS_DRIVER_UART_ERROR);
+}
+
 static int gps_uart_read(void *uart_bus, uint8_t *buf, uint16_t len) {
     UART_HandleTypeDef *bus = (UART_HandleTypeDef *)uart_bus;
 
     // Force stop if previous transfer timed out
     if (bus->RxState != HAL_UART_STATE_READY) { HAL_UART_DMAStop(bus); }
+
+    // Clear all flags
     __HAL_UART_CLEAR_OREFLAG(bus);
+    __HAL_UART_CLEAR_FEFLAG(bus);
+    __HAL_UART_CLEAR_NEFLAG(bus);
+    __HAL_UART_CLEAR_PEFLAG(bus);
+
+    // Flush all bytes
+    while (__HAL_UART_GET_FLAG(bus, UART_FLAG_RXNE)) {
+        __HAL_UART_FLUSH_DRREGISTER(bus);
+    }
 
     memset(buf, 0, GPS_DMA_BUF_SIZE);
     return (int)HAL_UART_Receive_DMA(bus, buf, len);
@@ -549,4 +602,31 @@ static int gps_uart_write(void *uart_bus, const uint8_t *buf, uint16_t len,
 
     // gState must be HAL_UART_STATE_READY
     return (int)HAL_UART_Transmit(bus, buf, len, timeout);
+}
+
+static gps_status_t gps_driver_error_reset(gps_driver_t *self,
+                                           gps_status_t status) {
+    if (self == NULL) { return GPS_DRIVER_INVALID_ARG; }
+
+    UART_HandleTypeDef *bus = (UART_HandleTypeDef *)self->uart_bus;
+    if (bus != NULL) {
+        HAL_UART_DMAStop(bus);
+
+        __HAL_UART_CLEAR_OREFLAG(bus);
+        __HAL_UART_CLEAR_FEFLAG(bus);
+        __HAL_UART_CLEAR_NEFLAG(bus);
+        __HAL_UART_CLEAR_PEFLAG(bus);
+    }
+
+    self->has_fix = false;
+    self->fix_type = GPS_FIX_NONE;
+    self->num_satellites = 0;
+    self->pdop = 99.99f;
+    self->h_acc_m = 0.0f;
+    self->v_acc_m = 0.0f;
+
+    self->is_poll_pending = false;
+    self->is_connected = false;
+    self->status = status;
+    return status;
 }

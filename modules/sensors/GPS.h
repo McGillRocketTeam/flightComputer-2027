@@ -31,11 +31,13 @@ class GPS : Sensor {
     Sensor::ErrorCode disableNMEAMsgs(bool force = false);
     Sensor::ErrorCode configureDynamicModel(bool force = false);
     Sensor::ErrorCode parseDMABuf();
+    void uartErrorReset();
 
     ErrorCode status() override;
     bool isInitialized() override;
     bool isNavConfigured() const;
     bool isNMEADisabled() const;
+    bool isConnected() const;
     bool hasFix() const;
     GPSPosition getPosition() const;
     GPSTime getTime() const;
