@@ -1,5 +1,5 @@
 /* 
- * energize_breakout.cpp
+ * energize_breakout.hpp
  * 
  * Created on: Nov 30, 2026
  *     Author: Michael Zhou
@@ -10,7 +10,7 @@
 #define MRT_ENERGIZEBREAKOUT_ENERGIZE_BREAKOUT_HPP_
 
 #include <cstdint>
-#include <gpio.h>
+#include "gpio.h"
 
 // channel numbers corresponding to names
 typedef enum {
@@ -34,11 +34,11 @@ private:
     const char* const channel_name;
     const EnergizeBreakoutChannelNumber_t channel_number;
 
-    // pin port and number
+    // port and pin
     GPIO_TypeDef* const port_out_energize;
-    const uint8_t pin_out_energize;
     GPIO_TypeDef* const port_in_continuity;
-    const uint8_t pin_in_continuity;
+    const uint16_t pin_out_energize;
+    const uint16_t pin_in_continuity;
 
     uint8_t energize_setting; // acts as a bool
       /* this year's hardware configuration does not let us read the intended 
@@ -46,32 +46,31 @@ private:
        * which is updated whenever energize() or de_energize() is called
        */
     
-    #pragma region delegating constructor
     /* delegating constructor
      * Because there are const data member, initialization list is needed in the 
      * public constructor. Then because it takes logic (a switch statement) to 
      * determine the values of these const data member, a static function is 
      * needed.
      * The static function puts these values in a struct, which is then unpacked
-     * by a private constructor, called the target constructor. The public 
-     * constructor calls the private one to achieve construction.
+     * by a private constructor, i.e. the target constructor. The public 
+     * constructor, i.e. the delegating constructor calls the target to achieve 
+     * construction.
      */
-    struct ChannelPinCorrespondence {
+    struct ChannelPinMap {
         GPIO_TypeDef* const port_out_energize;
-        const uint8_t pin_out_energize;
         GPIO_TypeDef* const port_in_continuity;
-        const uint8_t pin_in_continuity;
+        const uint16_t pin_out_energize;
+        const uint16_t pin_in_continuity;
     };
-
-    static ChannelPinCorrespondence resolve_channel_pin_correspondence(EnergizeBreakoutChannelNumber_t channel_number);
 
     // target constructor. everything is initialized in its list here
     EnergizeBreakoutChannel(
-        ChannelPinCorrespondence cpc,
+        ChannelPinMap cpc,
         char* channel_name, 
         EnergizeBreakoutChannelNumber_t channel_number
         );
-    #pragma endregion
+    
+    static ChannelPinMap resolve_channel_pin_map(EnergizeBreakoutChannelNumber_t channel_number);
 
     // functions that actually do things
     void set_energize_state(bool state);
