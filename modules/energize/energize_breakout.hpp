@@ -45,6 +45,8 @@ private:
        * setting from a pin. The intended setting is stored as a data member, 
        * which is updated whenever energize() or de_energize() is called
        */
+
+    const bool is_valid; // whether initialization succeeds
     
     /* delegating constructor
      * Because there are const data member, initialization list is needed in the 
