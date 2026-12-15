@@ -1,5 +1,4 @@
 #pragma once
-#include <cstdint>
 #include <stm32f4xx_hal_gpio.h>
 #include "sensors/Sensor.h"
 
@@ -57,36 +56,46 @@
 #define	INA219_CONFIG_MODE_BVOLT_CONTINUOUS		0x06 /**< bus voltage continuous */
 #define	INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS 0x07
 
+//
+// MemAddSize parameter for HAL_I2C_Mem_Write() and ..._Read()
+#define I2C_MEMADD_SIZE_8BIT 0x00000001U
+
 
 class CurrentSensor : Sensor { // we use INA219 sensor
 
 private:
+    ErrorCode           sensor_status;
+
     I2C_HandleTypeDef* const ina219_i2c; // should not be changed after construction
 	
-    uint16_t            calibration_value;
+    uint16_t            calibration_value; // see INA219 datsheet 8.5.1
     int16_t             current_divider_mA;
     int16_t             power_multiplier_mW;
     
     const uint8_t		Address;    
+
     bool                is_initialized;
 
 public: // methods inherited from base class
     CurrentSensor(I2C_HandleTypeDef* ina219_i2c, uint8_t Address);
     ~CurrentSensor() = default;
 
-    void init() override;
-    ErrorCode status() override;
-    bool isInitialized() override;
+    ErrorCode status() override {return sensor_status;}
+    bool isInitialized() override {return is_initialized;}
 
+    ErrorCode init() override;
     void poll() override;
 
 private:
     // driver logic
-    uint16_t read16(uint16_t register_addr);
-    void write16(uint16_t register_addr, uint16_t value);
+    HAL_StatusTypeDef read16(uint8_t register_addr, uint16_t& output);
+    HAL_StatusTypeDef write16(uint8_t register_addr, uint16_t value);
 
-    void set_config(uint16_t config);
-    void set_calibration(uint16_t calibration_value);
+    ErrorCode set_config(uint16_t config);
+    ErrorCode set_calibration(uint16_t calibration_value);
+
+    // helper
+    void set_sensor_status_from_HAL_status(HAL_StatusTypeDef HAL_status);
 
 public:
     // getters
@@ -99,15 +108,16 @@ public:
     // calibration value, current divider, power multiplier can only be set through calibration functions
 
     // driver logic
-    uint16_t read_bus_voltage();
-    uint16_t read_shunt_voltage();
-    int16_t read_current();
-    int16_t read_current_raw();
-    uint16_t get_config();
+    // note: only reset() is allowed if sensor status is not NOMINAL
+    ErrorCode get_config(uint16_t& output);
+    ErrorCode read_bus_voltage(uint16_t& output);
+        // the voltage register is unsigned. (INA219 datasheet sec. 8.6.3.2)
+    ErrorCode read_shunt_voltage(uint16_t& output); 
+    ErrorCode read_current(int16_t& output);
+        // the current register is signed (INA219 datasheet sec. 8.6.3.2)
 
-    void reset();
-    void set_calibration_32V_2A();
-    void set_calibration_32V_1A();
-    void set_calibration_16V_400mA();
-    void set_power_mode(uint8_t mode);
+    ErrorCode reset();
+    ErrorCode set_calibration_32V_2A();
+    ErrorCode set_calibration_32V_1A();
+    ErrorCode set_calibration_16V_400mA();
 };

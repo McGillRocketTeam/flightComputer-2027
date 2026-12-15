@@ -3,15 +3,15 @@
  * 
  * Created on: Dec 06, 2026
  *     Author: Michael Zhou
- *     Refactoring from MRT_INA219.c code in FC 2026
+ *     Refactored from MRT_INA219.c code in FC 2026
  */
 
-#include "sensors/Sensor.h"
 #include "sensors/CurrentSensor.h"
-#include "util/helpers.h"
+#include "util/helpers.h" // overloads printf()
 
 CurrentSensor::CurrentSensor(I2C_HandleTypeDef* ina219_i2c, uint8_t Address
-                            ) : ina219_i2c(ina219_i2c),
+                            ) : sensor_status(UNKNOWN),
+                                ina219_i2c(ina219_i2c),
                                 calibration_value(0),
                                 current_divider_mA(0),
                                 power_multiplier_mW(0),
@@ -19,88 +19,235 @@ CurrentSensor::CurrentSensor(I2C_HandleTypeDef* ina219_i2c, uint8_t Address
                                 is_initialized(false)
     {} // initialization is done in init()
 
-void CurrentSensor::init() {
+Sensor::ErrorCode CurrentSensor::init() {
     if (is_initialized) {
-        printf("Initializing current sensor: FAILED. SENSOR ALREADY INITIALIZED.");
+        printf("Initializing current sensor: FAILED. SENSOR ALREADY INITIALIZED.\r\n"
+               "Current sensor status is: %d\r\n", sensor_status);
+        return sensor_status;
     }
 
-    uint8_t is_ready = HAL_I2C_IsDeviceReady(ina219_i2c, (Address << 1), 3, 2);
-    if (is_ready == HAL_OK) {
-        reset();
-        set_calibration_16V_400mA(); // initialize to this config
-    } else {
-        printf("Initializing current sensor: FAILED. SENSOR IS NOT READY.");
-// some kind of error code????????????????
+    HAL_StatusTypeDef is_ready = HAL_I2C_IsDeviceReady(ina219_i2c, (Address << 1), 3, 2);
+        // bit shift is required. see STM32H7 datasheet sec. 42.2.3
+        // don't know why 3 and 2
+    if (is_ready != HAL_OK) {
+        printf("Initializing current sensor: FAILED. SENSOR IS NOT READY.\r\n");
+        sensor_status = SENSOR_NOT_READY;
+        return sensor_status;
     }
-}
 
-ErrorCode CurrentSensor::status() {
-// what to implement????
-}
+    reset();
+    if (sensor_status != NOMINAL) {
+        printf("Initializing current sensor: FAILED.\r\n");
+        return sensor_status;
+    }
 
-bool CurrentSensor::isInitialized() {
-    return is_initialized;
+    set_calibration_32V_2A(); // initialize to this config
+    if (sensor_status != NOMINAL) {
+        printf("Initializing current sensor: FAILED.\r\n");
+        return sensor_status;
+    }
+
+    is_initialized = true;
+    return sensor_status; // NOMINAL
 }
 
 void CurrentSensor::poll() {
-// to be implemented
-    if (!is_initialized) {SENSOR_NOT_INITIALIZED} ?????????
-
-// need to know the units for proper conversion before print
+    printf("WARNING: poll() UNDEFINED for CurrentSensor. To read voltage or current "
+           "please call respective functions.\r\n");
 }
 
-uint16_t CurrentSensor::read16(uint16_t register_addr) {
+// private funcs
+HAL_StatusTypeDef CurrentSensor::read16(uint8_t register_addr, uint16_t& output) {
     uint8_t value[2]; // [MSB, LSB]
-    HAL_I2C_Mem_Read(ina219_i2c, (Address<<1), register_addr, 1, value, 2, 1000);
-    return static_cast<uint16_t>(value[0] << 8 | value[1]);
+    HAL_StatusTypeDef read_status = HAL_I2C_Mem_Read(ina219_i2c, (Address<<1), register_addr, I2C_MEMADD_SIZE_8BIT, value, 2, 1000);
+        /* bit shift is required for Address. see STM32H7 datasheet sec. 42.2.3
+         *
+         * INA219 requires register_addr to be 8 bit. But Mem_Read/Write takes 
+         * uint16 in the 3rd parameter. The reason is that not all I2C devices 
+         * use only 1 byte for memory addresses, so they take the largest size 
+         * possible (2 bytes), and require us to specify which size the device 
+         * is expecting in the 4th parameter (which we specify as 1 byte).
+         */
+
+    output = static_cast<uint16_t>(value[0] << 8 | value[1]);
+    return read_status;
 }
 
-void CurrentSensor::write16(uint16_t register_addr, uint16_t value) {
+HAL_StatusTypeDef CurrentSensor::write16(uint8_t register_addr, uint16_t value) {
     uint8_t data[2]; // [MSB, LSB]
     data[0] = (value >> 8 ) & 0xff;
     data[1] = (value >> 0 ) & 0xff; 
-    HAL_I2C_Mem_Write(ina219_i2c, (Address<<1), register_addr, 1, data, 2, 1000);
+    HAL_StatusTypeDef write_status = HAL_I2C_Mem_Write(ina219_i2c, (Address<<1), register_addr, I2C_MEMADD_SIZE_8BIT, data, 2, 1000);
+        /* bit shift is required for Address. see STM32H7 datasheet sec. 42.2.3
+         *
+         * INA219 requires register_addr to be 8 bit. But Mem_Read/Write takes 
+         * uint16 in the 3rd parameter. The reason is that not all I2C devices 
+         * use only 1 byte for memory addresses, so they take the largest size 
+         * possible (2 bytes), and require us to specify which size the device 
+         * is expecting in the 4th parameter (which we specify as 1 byte).
+         */
+
+    return write_status;
 }
 
-void CurrentSensor::set_config(uint16_t config) {
-    write16(INA219_REG_CONFIG, config);
+Sensor::ErrorCode CurrentSensor::set_config(uint16_t config) {
+    HAL_StatusTypeDef write_status = write16(INA219_REG_CONFIG, config);
+    set_sensor_status_from_HAL_status(write_status);
+    return sensor_status;
 }
 
-void CurrentSensor::set_calibration(uint16_t calibration_value) {
-    write16(INA219_REG_CALIBRATION, calibration_value);
+Sensor::ErrorCode CurrentSensor::set_calibration(uint16_t calibration_value) {
+    HAL_StatusTypeDef write_status = write16(INA219_REG_CALIBRATION, calibration_value);
+    set_sensor_status_from_HAL_status(write_status);
+    return sensor_status;
 }
 
-uint16_t CurrentSensor::read_bus_voltage() {
-    uint16_t result = read16(INA219_REG_BUSVOLTAGE);
-    return (result >> 3) * 4;
+void CurrentSensor::set_sensor_status_from_HAL_status(HAL_StatusTypeDef HAL_status) {
+    switch (HAL_status) {
+        case HAL_OK:
+            sensor_status = NOMINAL;
+            break;
+        case HAL_ERROR:
+            sensor_status = ERROR;
+            break;
+        case HAL_TIMEOUT:
+            sensor_status = ERROR;
+            break;
+        case HAL_BUSY:
+            sensor_status = SENSOR_BUSY;
+            break;
+        default: // should never happen
+            sensor_status = UNKNOWN;
+            break;
+    }
 }
 
-uint16_t CurrentSensor::read_shunt_voltage() {
-    return read16(INA219_REG_SHUNTVOLTAGE) * 0.01;
+// public funcs
+Sensor::ErrorCode CurrentSensor::get_config(uint16_t& output) {
+    // not used in current version of FC. keeping it for completeness of behavior
+    if (!is_initialized) {
+        printf("Reading config: UNABLE. SENSOR NOT INITIALIZED.\r\n");
+        return sensor_status;
+    }
+
+    if (sensor_status != NOMINAL) {
+        printf("Reading config: UNABLE. SENSOR NOT NOMINAL.\r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
+    HAL_StatusTypeDef read_status = read16(INA219_REG_CONFIG, output);
+    
+    set_sensor_status_from_HAL_status(read_status);
+    if (sensor_status != NOMINAL) {
+        printf("Reading config: FAILED. Sensor status is %d.\r\n", sensor_status);
+    }
+    return sensor_status;
 }
 
-int16_t CurrentSensor::read_current_raw() {
-    return read16(INA219_REG_CURRENT);
+Sensor::ErrorCode CurrentSensor::read_bus_voltage(uint16_t& output) { // [mV]
+    if (!is_initialized) {
+        printf("Reading bus voltage: UNABLE. SENSOR NOT INITIALIZED.\r\n");
+        return sensor_status;
+    }
+
+    if (sensor_status != NOMINAL) {
+        printf("Reading bus voltage: UNABLE. SENSOR NOT NOMINAL.\r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
+    uint16_t raw = 0;
+    HAL_StatusTypeDef read_status = read16(INA219_REG_BUSVOLTAGE, raw);
+    output = (raw >> 3) * 4;
+        // disgards the last 3 digits which do not represent voltage
+        // 4: converts output into millivolts. see INA219 datasheet sec. 8.6.3.2
+
+    set_sensor_status_from_HAL_status(read_status);
+    if (sensor_status != NOMINAL) {
+        printf("Reading bus voltage: FAILED. Sensor status is %d.\r\n", sensor_status);
+    }
+    return sensor_status;
 }
 
-int16_t CurrentSensor::read_current() {
-    return read_current_raw() / current_divider_mA;
+Sensor::ErrorCode CurrentSensor::read_shunt_voltage(uint16_t& output) { // [mV]
+    if (!is_initialized) {
+        printf("Reading shunt voltage: UNABLE. SENSOR NOT INITIALIZED.\r\n");
+        return sensor_status;
+    }
+
+    if (sensor_status != NOMINAL) {
+        printf("Reading shunt voltage: UNABLE. SENSOR NOT NOMINAL.\r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
+    uint16_t raw = 0;
+    HAL_StatusTypeDef read_status = read16(INA219_REG_SHUNTVOLTAGE, raw);
+    output = raw * 0.01; // 0.01: converts output into millivolts. see INA219 datasheet sec. 8.6.3.1
+
+    set_sensor_status_from_HAL_status(read_status);
+    if (sensor_status != NOMINAL) {
+        printf("Reading shunt voltage: FAILED. Sensor status is %d.\r\n", sensor_status);
+    }
+    return sensor_status;
 }
 
-uint16_t CurrentSensor::get_config() {
-    return read16(INA219_REG_CONFIG);
+Sensor::ErrorCode CurrentSensor::read_current(int16_t& output) { // [mA]
+    if (!is_initialized) {
+        printf("Reading current: UNABLE. SENSOR NOT INITIALIZED.\r\n");
+        return sensor_status;
+    }
+
+    if (sensor_status != NOMINAL) {
+        printf("Reading current: UNABLE. SENSOR NOT NOMINAL.\r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
+    uint16_t raw = 0;
+    HAL_StatusTypeDef read_status = read16(INA219_REG_CURRENT, raw);
+    output = static_cast<int16_t>(raw) / current_divider_mA;
+        // reinterpret raw bits into a signed value, then convert into milliamps
+
+    set_sensor_status_from_HAL_status(read_status);
+    if (sensor_status != NOMINAL) {
+        printf("Reading current: FAILED. Sensor status is %d.\r\n", sensor_status);
+    }
+    return sensor_status;
 }
 
-void CurrentSensor::reset() {
-    write16(INA219_REG_CONFIG, INA219_CONFIG_RESET);
-    HAL_Delay(1);
+Sensor::ErrorCode CurrentSensor::reset() {
+    HAL_StatusTypeDef write_status = write16(INA219_REG_CONFIG, INA219_CONFIG_RESET);
+    HAL_Delay(1); // don't know why delay this amount
+    
+    set_sensor_status_from_HAL_status(write_status);
+    if (sensor_status != NOMINAL) {
+        printf("Resetting current sensor: FAILED. Sensor status is %d.\r\n", sensor_status);
+    }
+    return sensor_status;
 }
 
-void CurrentSensor::set_calibration_32V_2A() {
+Sensor::ErrorCode CurrentSensor::set_calibration_32V_2A() {
+    /*
+     * This implementation is derived from Adafruit
+     * github.com/adafruit/Adafruit_INA219/blob/master/Adafruit_INA219.cpp#L192
+     */
+    if (is_initialized && sensor_status!=NOMINAL) {
+        printf("Calibrating to 32V 2A: UNABLE. SENSOR NOT NOMINAL. \r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
     calibration_value = 4096;
 	current_divider_mA = 10; // Current LSB = 100uA per bit (1000/100 = 10)
 	power_multiplier_mW = 2; // Power LSB = 1mW per bit (2/1)
+
     set_calibration(calibration_value);
+    if (sensor_status != NOMINAL) {
+        printf("Setting calibration: FAILED. Sensor status is %d.\r\n", sensor_status);
+        return sensor_status;
+    }
     
     uint16_t config = INA219_CONFIG_BVOLTAGERANGE_32V |
                       INA219_CONFIG_GAIN_8_320MV |
@@ -108,13 +255,30 @@ void CurrentSensor::set_calibration_32V_2A() {
                       INA219_CONFIG_SADCRES_12BIT_1S_532US |
                       INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;	
 	set_config(config);
+    if (sensor_status != NOMINAL) {
+        printf("Setting config: FAILED. Sensor status is %d.\r\n", sensor_status);
+        return sensor_status;
+    }
+
+    return sensor_status;
 }
 
-void CurrentSensor::set_calibration_32V_1A() {
+Sensor::ErrorCode CurrentSensor::set_calibration_32V_1A() {
+    if (is_initialized && sensor_status!=NOMINAL) {
+        printf("Calibrating to 32V 1A: UNABLE. SENSOR NOT NOMINAL. \r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
     calibration_value = 10240;
 	current_divider_mA = 25;    // Current LSB = 40uA per bit (1000/40 = 25)
 	power_multiplier_mW = 0.8f; // Power LSB = 800uW per bit
+
     set_calibration(calibration_value);
+    if (sensor_status != NOMINAL) {
+        printf("Setting calibration: FAILED. Sensor status is %d.\r\n", sensor_status);
+        return sensor_status;
+    }
 
     uint16_t config = INA219_CONFIG_BVOLTAGERANGE_32V |
 	                  INA219_CONFIG_GAIN_8_320MV |
@@ -122,12 +286,30 @@ void CurrentSensor::set_calibration_32V_1A() {
 	                  INA219_CONFIG_SADCRES_12BIT_1S_532US |
 	                  INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
     set_config(config);
+    if (sensor_status != NOMINAL) {
+        printf("Setting config: FAILED. Sensor status is %d.\r\n", sensor_status);
+        return sensor_status;
+    }
+
+    return sensor_status;
 }
 
-void CurrentSensor::set_calibration_16V_400mA() {
+Sensor::ErrorCode CurrentSensor::set_calibration_16V_400mA() {
+    if (is_initialized && sensor_status!=NOMINAL) {
+        printf("Calibrating to 16V 400mA: UNABLE. SENSOR NOT NOMINAL. \r\n"
+               "Status is %d. Please reset sensor.\r\n", sensor_status);
+        return sensor_status;
+    }
+
 	calibration_value = 40960;
-	current_divider_mA = 10;    // Current LSB = 50uA per bit (1000/50 = 20)
+	current_divider_mA = 20;    // Current LSB = 50uA per bit (1000/50 = 20)
 	power_multiplier_mW = 1.0f; // Power LSB = 1mW per bit
+
+    set_calibration(calibration_value);
+    if (sensor_status != NOMINAL) {
+        printf("Setting calibration: FAILED. Sensor status is %d.\r\n", sensor_status);
+        return sensor_status;
+    }
 
    	uint16_t config = INA219_CONFIG_BVOLTAGERANGE_16V |
 	                  INA219_CONFIG_GAIN_1_40MV |
@@ -135,37 +317,10 @@ void CurrentSensor::set_calibration_16V_400mA() {
 	                  INA219_CONFIG_SADCRES_12BIT_1S_532US |
 	                  INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
     set_config(config);
-}
+    if (sensor_status != NOMINAL) {
+        printf("Setting config: FAILED. Sensor status is %d.\r\n", sensor_status);
+        return sensor_status;
+    }
 
-void CurrentSensor::set_power_mode(uint8_t mode) {
-    uint16_t config = get_config();
-
-	switch (mode) {
-		case INA219_CONFIG_MODE_POWERDOWN:
-			config = (config & ~INA219_CONFIG_MODE_MASK) | 
-                     (INA219_CONFIG_MODE_POWERDOWN & INA219_CONFIG_MODE_MASK);
-			set_config(config);
-			break;
-
-		case INA219_CONFIG_MODE_SANDBVOLT_TRIGGERED:
-			config = (config & ~INA219_CONFIG_MODE_MASK) | 
-                     (INA219_CONFIG_MODE_SANDBVOLT_TRIGGERED & INA219_CONFIG_MODE_MASK);
-			set_config(config);
-			break;
-
-		case INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS:
-			config = (config & ~INA219_CONFIG_MODE_MASK) | 
-                     (INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS & INA219_CONFIG_MODE_MASK);
-			set_config(config);
-			break;
-
-		case INA219_CONFIG_MODE_ADCOFF:
-			config = (config & ~INA219_CONFIG_MODE_MASK) | 
-                     (INA219_CONFIG_MODE_ADCOFF & INA219_CONFIG_MODE_MASK);
-			set_config(config);
-			break;
-
-        default:
-// to be implemented
-	}
+    return sensor_status;
 }
