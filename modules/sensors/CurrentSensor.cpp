@@ -4,6 +4,19 @@
  * Created on: Dec 06, 2026
  *     Author: Michael Zhou
  *     Refactored from MRT_INA219.c code in FC 2026
+ * 
+ * =============================================================================
+ * 
+ * This refactor added heavy sensor status safe guard logic.
+ * The reason is that, during URRG launch in March 2026, a board had 
+ * disconnected from the main FC board in flight. We suspect that the most 
+ * probable cause is mechanical connections diconnected due to vibration.
+ * Should such failure occur again in the future, it may cause the board on 
+ * which the current sensor sits to disconnect from the MCU. In such cause the 
+ * status will change from nominal to errorneous. The connection may or may not 
+ * restore itself.
+ * Thus:
+ * Once initialized, only reset() is allowed if sensor status is not NOMINAL
  */
 
 #include "sensors/CurrentSensor.h"
