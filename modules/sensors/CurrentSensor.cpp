@@ -252,8 +252,6 @@ Sensor::ErrorCode CurrentSensor::set_calibration_32V_2A() {
         return sensor_status;
     }
 
-    // calibration_value = 4096;
-
     // Calibration Setting
     // Use to Change R_Shunt value
     // Derived per Adafruit impl.
@@ -274,8 +272,8 @@ Sensor::ErrorCode CurrentSensor::set_calibration_32V_2A() {
     float r_shunt = 0.01;
 
     calibration_value = (uint16_t)(0.04906 / (current_LSB * r_shunt));
-	// current_divider_mA = 10; // Current LSB = 100uA per bit (1000/100 = 10)
     current_divider_mA = 1 / (1000 * current_LSB); // 1 / (1000 (mA/A) * current_LSB (A/bit)) = (bit/mA)
+    // Current Divider = 10
 	power_multiplier_mW = 2; // Power LSB = 1mW per bit (2/1)
 
     set_calibration(calibration_value);
@@ -305,8 +303,29 @@ Sensor::ErrorCode CurrentSensor::set_calibration_32V_1A() {
         return sensor_status;
     }
 
-    calibration_value = 10240;
-	current_divider_mA = 25;    // Current LSB = 40uA per bit (1000/40 = 25)
+    // Calibration Setting
+    // Use to Change R_Shunt value
+    // Derived per Adafruit impl.
+
+    // max_expected_I = 1;
+
+    // 15-bit case (Minimum current change per bit)
+    // min_LSB = max_expected_I / 32767;
+    // min_LSB = 0.000030 (A/bit)
+
+    // 12-bit case (Maximum current change per bit)
+    // max_LSB = max_expected_I / 4096;
+    // max_LSB = 0.000244 (A/bit)
+
+    // Choose current_LSB to be between these (closer to min), and roundish
+    float current_LSB = 0.0000400; // (40 uA / bit)
+
+    float r_shunt = 0.01;
+
+    calibration_value = (uint16_t)(0.04906 / (current_LSB * r_shunt));
+    current_divider_mA = 1 / (1000 * current_LSB); // 1 / (1000 (mA/A) * current_LSB (A/bit)) = (bit/mA)
+    // Current Divider = 25
+
 	power_multiplier_mW = 0.8f; // Power LSB = 800uW per bit
 
     set_calibration(calibration_value);
@@ -335,9 +354,30 @@ Sensor::ErrorCode CurrentSensor::set_calibration_16V_400mA() {
                "Status is %d. Please reset sensor.\r\n", sensor_status);
         return sensor_status;
     }
+    
+    // Calibration Setting
+    // Use to Change R_Shunt value
+    // Derived per Adafruit impl.
 
-	calibration_value = 40960;
-	current_divider_mA = 20;    // Current LSB = 50uA per bit (1000/50 = 20)
+    // max_expected_I = 0.4;
+
+    // 15-bit case (Minimum current change per bit)
+    // min_LSB = max_expected_I / 32767;
+    // min_LSB = 0.0000122 (A/bit)
+
+    // 12-bit case (Maximum current change per bit)
+    // max_LSB = max_expected_I / 4096;
+    // max_LSB = 0.0000976 (A/bit)
+
+    // Choose current_LSB to be between these (closer to min), and roundish
+    float current_LSB = 0.000050 ; // (50 uA / bit)
+
+    float r_shunt = 0.01;
+
+    calibration_value = (uint16_t)(0.04906 / (current_LSB * r_shunt));
+    current_divider_mA = 1 / (1000 * current_LSB); // 1 / (1000 (mA/A) * current_LSB (A/bit)) = (bit/mA)
+    // Current Divider = 25
+
 	power_multiplier_mW = 1.0f; // Power LSB = 1mW per bit
 
     set_calibration(calibration_value);
