@@ -102,7 +102,7 @@ public:
     I2C_HandleTypeDef* get_I2C_handle() {return ina219_i2c;}
     uint8_t get_address() {return Address;}
     uint16_t get_calibration_value() {return calibration_value;}
-    int16_t get_curretn_divider_mA() {return current_divider_mA;}
+    int16_t get_current_divider_mA() {return current_divider_mA;}
     int16_t get_power_multiplier_mW() {return power_multiplier_mW;}
     // no individual setters. ina219_i2c and Address should remain constant
     // calibration value, current divider, power multiplier can only be set through calibration functions
