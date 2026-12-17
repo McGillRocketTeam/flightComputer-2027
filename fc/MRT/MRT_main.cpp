@@ -4,7 +4,7 @@
 
 // Called on Telemetry thread
 void MRT_main() {
-    
+    setup_IMU();
 
     HAL_Delay(2000);
 
@@ -17,6 +17,6 @@ void MRT_main() {
 
 
         printf("INA Status: %d | ", currentSensor.status());
-        printf("Readings: %d mA, %d dV", current_mA, bus_voltage);
+        printf("Readings: %d mA, %d mV \n", current_mA, bus_voltage);
     }
 };

@@ -252,8 +252,30 @@ Sensor::ErrorCode CurrentSensor::set_calibration_32V_2A() {
         return sensor_status;
     }
 
-    calibration_value = 4096;
-	current_divider_mA = 10; // Current LSB = 100uA per bit (1000/100 = 10)
+    // calibration_value = 4096;
+
+    // Calibration Setting
+    // Use to Change R_Shunt value
+    // Derived per Adafruit impl.
+
+    // max_expected_I = 2;
+
+    // 15-bit case (Minimum current change per bit)
+    // min_LSB = max_expected_I / 32767;
+    // min_LSB = 0.000061 (A/bit)
+
+    // 12-bit case (Maximum current change per bit)
+    // max_LSB = max_expected_I / 4096;
+    // max_LSB = 0.000488 (A/bit)
+
+    // Choose current_LSB to be between these (closer to min), and roundish
+    float current_LSB = 0.0001; // (100 uA / bit)
+
+    float r_shunt = 0.01;
+
+    calibration_value = (uint16_t)(0.04906 / (current_LSB * r_shunt));
+	// current_divider_mA = 10; // Current LSB = 100uA per bit (1000/100 = 10)
+    current_divider_mA = 1 / (1000 * current_LSB); // 1 / (1000 (mA/A) * current_LSB (A/bit)) = (bit/mA)
 	power_multiplier_mW = 2; // Power LSB = 1mW per bit (2/1)
 
     set_calibration(calibration_value);
