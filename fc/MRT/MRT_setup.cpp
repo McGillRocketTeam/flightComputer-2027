@@ -3,6 +3,7 @@
 #include "gpio.h"
 #include "i2c.h"
 
+GPS gps{};
 CurrentSensor currentSensor(&hi2c3, 0x40);
 
 void MRT_terminalPrint(terminal_label label, const char* peripheral, const char* state, const char* information) {
@@ -39,6 +40,11 @@ extern "C" void setup_IMU(){
     }
 
     osDelay(500);
+
+    gps.init();
+    uint8_t status = gps.status();
+
+    printf("Status: %d", status);
 
     // Only now is it legal to talk to the sensor: HAL is up, MX_I2C2_Init has
     // filled in hi2c2, the kernel is running and SENSOR_PWR_EN has had 500ms
