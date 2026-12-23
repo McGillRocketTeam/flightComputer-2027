@@ -21,7 +21,7 @@ class GPS : Sensor {
     explicit GPS();
     ~GPS() = default;
 
-    void init() override;
+    Sensor::ErrorCode init() override;
     Sensor::ErrorCode requestDMA(uint16_t len);
 
     Sensor::ErrorCode dump(const void *data);

@@ -11,7 +11,9 @@ GPS::GPS() {
     _gps.is_initialized = false;
 }
 
-void GPS::init() { gps_driver_init(&_gps); }
+Sensor::ErrorCode GPS::init() {
+    return translateStatus(gps_driver_init(&_gps));
+}
 
 Sensor::ErrorCode GPS::requestDMA(uint16_t len) {
     if (!isInitialized()) { return Sensor::ErrorCode::SENSOR_NOT_INITIALIZED; }

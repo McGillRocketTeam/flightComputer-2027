@@ -5,7 +5,6 @@
 #include "i2c.h"
 #include "stm32f4xx_hal.h"
 
-
 // ANSI COLORS
 #define ANSI_COLOR_RESET   "\x1b[0m"
 #define ANSI_COLOR_RED     "\x1b[31m"
@@ -49,7 +48,10 @@ void setup_IMU();
 
 #ifdef __cplusplus
 #include "sensors/GPS.h"
+#include "sensors/Sensor.h"
+#include "sensors/CurrentSensor.h"
 extern GPS gps;
+extern CurrentSensor currentSensor;
 #endif
 
 void MRT_terminalPrint(terminal_label label, const char* peripheral, const char* state, const char* information);
